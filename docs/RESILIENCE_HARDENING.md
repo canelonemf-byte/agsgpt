@@ -19,7 +19,7 @@
 
 ## Verificación automatizada
 
-El workflow `.github/workflows/tests.yml` instala `requirements-dev.txt`, compila `app/`, `tests/` y `scripts/`, y ejecuta toda la suite pytest en Python 3.11 y 3.12.
+El workflow existente `.github/workflows/ci.yml` instala `requirements-dev.txt`, compila `app/`, `tests/` y `scripts/`, y ejecuta toda la suite pytest en Python 3.11 y 3.12, y conserva la auditoría de aislamiento MEEP (GPL-2.0) del proyecto.
 
 No se considera validación de producción hasta que ambos trabajos de CI terminen correctamente y se complete una prueba de integración con Docker. Las llamadas a proveedores reales requieren credenciales válidas y no se ejecutan en CI para evitar costes y exponer secretos.
 
