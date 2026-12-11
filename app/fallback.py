@@ -334,7 +334,14 @@ class FallbackChain:
                 t0 = time.monotonic()
                 try:
                     call_kwargs = dict(kwargs)
-                    call_kwargs["timeout"] = model.timeout
+                    effective_timeout = model.timeout
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            last_error = TimeoutError("Se agotó el presupuesto temporal de FallbackChain")
+                            break
+                        effective_timeout = min(effective_timeout, remaining)
+                    call_kwargs["timeout"] = effective_timeout
                     result = model.call_fn(working_messages, **call_kwargs)
                     if not isinstance(result, str):
                         raise TypeError(
@@ -372,6 +379,9 @@ class FallbackChain:
 
                     if breaker:
                         breaker.record_failure()
+                        # Stop retrying when a HALF_OPEN probe or threshold opens it.
+                        if breaker.state == CircuitState.OPEN:
+                            break
                     if err_type == ErrorType.PERMANENT:
                         break
 
