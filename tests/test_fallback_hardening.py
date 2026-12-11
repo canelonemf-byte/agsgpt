@@ -179,3 +179,65 @@ def test_overall_timeout_stops_before_another_attempt():
     with pytest.raises(RuntimeError, match="All 1 models failed"):
         chain.call([{"role": "user", "content": "hi"}])
     assert len(calls) == 1
+
+
+def test_half_open_sqlite_admits_single_probe_across_instances(tmp_path):
+    path = str(tmp_path / "shared-probe.sqlite3")
+    initial = CircuitBreaker(
+        "shared-probe", fail_max=1, reset_timeout=0,
+        backend=SQLiteBackend(path),
+    )
+    initial.record_failure()
+    assert initial.state == CircuitState.HALF_OPEN
+
+    breakers = [
+        CircuitBreaker("shared-probe", fail_max=1, reset_timeout=0,
+                       backend=SQLiteBackend(path))
+        for _ in range(10)
+    ]
+    results = []
+    barrier = threading.Barrier(len(breakers))
+
+    def attempt(breaker):
+        barrier.wait()
+        results.append(breaker.allow_request())
+
+    threads = [threading.Thread(target=attempt, args=(b,)) for b in breakers]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=5)
+
+    assert all(not thread.is_alive() for thread in threads)
+    assert results.count(True) == 1
+    assert results.count(False) == len(breakers) - 1
+
+
+def test_opened_circuit_stops_retrying_same_provider():
+    from app.fallback import CircuitState
+
+    calls = []
+
+    def failing(messages, **kwargs):
+        calls.append("primary")
+        error = Exception("503 Service Unavailable")
+        error.status_code = 503
+        raise error
+
+    def fallback(messages, **kwargs):
+        calls.append("fallback")
+        return "recovered"
+
+    breaker = CircuitBreaker("primary-provider", fail_max=1, reset_timeout=60)
+    chain = FallbackChain(
+        [
+            ModelConfig("primary", "primary-provider", failing, max_retries=5, base_delay=0),
+            ModelConfig("secondary", "secondary-provider", fallback, max_retries=0),
+        ],
+        {"primary-provider": breaker},
+    )
+    result = chain.call([{"role": "user", "content": "hi"}])
+
+    assert result["model"] == "secondary"
+    assert calls == ["primary", "fallback"]
+    assert breaker.state == CircuitState.OPEN
