@@ -1,11 +1,11 @@
-"""Fallback chain con circuit breaker (closed / open / half-open).
+"""Fallback chain and concurrency-safe circuit breaker for AGsGPT.
 
-El estado del breaker vive en un backend: en memoria (un proceso) o en SQLite
-(compartido entre workers de gunicorn, sin dependencias externas). Cada cambio
-se hace en una transacción BEGIN IMMEDIATE, así que no se pierden fallos.
+The circuit state can be process-local or shared through SQLite. SQLite writes
+are serialized with BEGIN IMMEDIATE; HALF_OPEN admits one leased probe at a time.
 """
 from __future__ import annotations
 
+import copy
 import json
 import logging
 import random
@@ -15,6 +15,7 @@ import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from enum import Enum
+from pathlib import Path
 from typing import Any, Callable, Iterator
 
 from .metrics import CIRCUIT_STATE, CIRCUIT_STATE_CHANGES, RETRY_TOTAL, LLM_CALL_DURATION
@@ -43,13 +44,32 @@ class ModelConfig:
     base_delay: float = 1.0
     timeout: float = 30.0
 
+    def __post_init__(self) -> None:
+        if not self.name.strip() or not self.provider.strip():
+            raise ValueError("name y provider no pueden estar vacíos")
+        if not callable(self.call_fn):
+            raise TypeError("call_fn debe ser invocable")
+        if self.max_retries < 0:
+            raise ValueError("max_retries no puede ser negativo")
+        if self.base_delay < 0:
+            raise ValueError("base_delay no puede ser negativo")
+        if self.timeout <= 0:
+            raise ValueError("timeout debe ser mayor que cero")
+
 
 def _default_state() -> dict:
-    return {"state": "closed", "opened_at": 0.0, "successes": 0, "failures": []}
+    return {
+        "state": "closed",
+        "opened_at": 0.0,
+        "successes": 0,
+        "failures": [],
+        "probe_in_flight": False,
+        "probe_started_at": 0.0,
+    }
 
 
 class MemoryBackend:
-    """Estado en memoria: válido para un solo proceso (tests, uvicorn sin workers)."""
+    """Estado en memoria: válido para un solo proceso."""
 
     def __init__(self) -> None:
         self._data: dict[str, dict] = {}
@@ -58,31 +78,49 @@ class MemoryBackend:
     @contextmanager
     def transaction(self, provider: str) -> Iterator[dict]:
         with self._lock:
-            st = json.loads(json.dumps(self._data.get(provider, _default_state())))
+            st = copy.deepcopy(self._data.get(provider, _default_state()))
+            st.setdefault("probe_in_flight", False)
+            st.setdefault("probe_started_at", 0.0)
             yield st
             self._data[provider] = st
 
 
 class SQLiteBackend:
-    """Estado compartido entre procesos en un fichero SQLite (stdlib)."""
+    """Estado SQLite compartido entre procesos, sin dependencias externas."""
 
     def __init__(self, path: str, timeout: float = 10.0) -> None:
-        self.path = path
+        if timeout <= 0:
+            raise ValueError("timeout SQLite debe ser mayor que cero")
+        self.path = str(path)
         self.timeout = timeout
+        if self.path != ":memory:":
+            Path(self.path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("CREATE TABLE IF NOT EXISTS circuit (provider TEXT PRIMARY KEY, data TEXT NOT NULL)")
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS circuit "
+                "(provider TEXT PRIMARY KEY, data TEXT NOT NULL)"
+            )
 
     def _connect(self) -> sqlite3.Connection:
-        return sqlite3.connect(self.path, timeout=self.timeout, isolation_level=None)
+        return sqlite3.connect(
+            self.path, timeout=self.timeout, isolation_level=None
+        )
 
     @contextmanager
     def transaction(self, provider: str) -> Iterator[dict]:
         conn = self._connect()
+        begun = False
         try:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT data FROM circuit WHERE provider = ?", (provider,)).fetchone()
+            begun = True
+            row = conn.execute(
+                "SELECT data FROM circuit WHERE provider = ?", (provider,)
+            ).fetchone()
             st = json.loads(row[0]) if row else _default_state()
+            # Backward compatibility with databases created by earlier versions.
+            st.setdefault("probe_in_flight", False)
+            st.setdefault("probe_started_at", 0.0)
             yield st
             conn.execute(
                 "INSERT INTO circuit (provider, data) VALUES (?, ?) "
@@ -90,30 +128,55 @@ class SQLiteBackend:
                 (provider, json.dumps(st)),
             )
             conn.execute("COMMIT")
+            begun = False
         except BaseException:
-            conn.execute("ROLLBACK")
+            if begun:
+                try:
+                    conn.execute("ROLLBACK")
+                except sqlite3.Error:
+                    logger.exception("No se pudo revertir la transacción SQLite")
             raise
         finally:
             conn.close()
 
 
 class CircuitBreaker:
-    def __init__(self, provider: str, fail_max: int = 5,
-                 reset_timeout: float = 30.0, success_threshold: int = 3,
-                 backend: MemoryBackend | SQLiteBackend | None = None,
-                 failure_window: float = 30.0):
+    def __init__(
+        self,
+        provider: str,
+        fail_max: int = 5,
+        reset_timeout: float = 30.0,
+        success_threshold: int = 3,
+        backend: MemoryBackend | SQLiteBackend | None = None,
+        failure_window: float = 30.0,
+        probe_lease_timeout: float = 60.0,
+    ) -> None:
+        if not provider.strip():
+            raise ValueError("provider no puede estar vacío")
+        if fail_max < 1 or success_threshold < 1:
+            raise ValueError("fail_max y success_threshold deben ser >= 1")
+        if reset_timeout < 0 or failure_window <= 0 or probe_lease_timeout <= 0:
+            raise ValueError("los tiempos del circuit breaker no son válidos")
         self.provider = provider
         self.fail_max = fail_max
         self.reset_timeout = reset_timeout
         self.success_threshold = success_threshold
         self.failure_window = failure_window
+        self.probe_lease_timeout = probe_lease_timeout
         self.backend = backend or MemoryBackend()
         with self.backend.transaction(provider) as st:
             current = st["state"]
-        CIRCUIT_STATE.labels(provider=provider).set({"closed": 0, "open": 1, "half-open": 2}[current])
+        CIRCUIT_STATE.labels(provider=provider).set(
+            {"closed": 0, "open": 1, "half-open": 2}[current]
+        )
 
     def _maybe_half_open(self, st: dict, events: list) -> None:
-        if st["state"] == CircuitState.OPEN.value and time.time() - st["opened_at"] >= self.reset_timeout:
+        if (
+            st["state"] == CircuitState.OPEN.value
+            and time.time() - st["opened_at"] >= self.reset_timeout
+        ):
+            st["probe_in_flight"] = False
+            st["probe_started_at"] = 0.0
             self._set(st, CircuitState.HALF_OPEN, events)
 
     def _set(self, st: dict, new: CircuitState, events: list) -> None:
@@ -122,15 +185,23 @@ class CircuitBreaker:
         if new == CircuitState.OPEN:
             st["opened_at"] = time.time()
             st["successes"] = 0
+            st["probe_in_flight"] = False
+            st["probe_started_at"] = 0.0
         elif new == CircuitState.CLOSED:
             st["failures"] = []
             st["successes"] = 0
+            st["probe_in_flight"] = False
+            st["probe_started_at"] = 0.0
         events.append((old, new.value))
 
     def _emit(self, events: list) -> None:
         for old, new in events:
-            CIRCUIT_STATE.labels(provider=self.provider).set({"closed": 0, "open": 1, "half-open": 2}[new])
-            CIRCUIT_STATE_CHANGES.labels(provider=self.provider, from_state=old, to_state=new).inc()
+            CIRCUIT_STATE.labels(provider=self.provider).set(
+                {"closed": 0, "open": 1, "half-open": 2}[new]
+            )
+            CIRCUIT_STATE_CHANGES.labels(
+                provider=self.provider, from_state=old, to_state=new
+            ).inc()
             log_fn = logger.critical if new == CircuitState.OPEN.value else logger.info
             log_fn("Circuit [%s] %s → %s", self.provider, old, new)
 
@@ -144,46 +215,105 @@ class CircuitBreaker:
         return CircuitState(current)
 
     def failure_count(self) -> int:
+        now = time.time()
         with self.backend.transaction(self.provider) as st:
+            st["failures"] = [
+                t for t in st["failures"] if now - t < self.failure_window
+            ]
             return len(st["failures"])
 
     def allow_request(self) -> bool:
-        return self.state != CircuitState.OPEN
+        """Atomically admit a request; only one HALF_OPEN probe may be active."""
+        events: list = []
+        now = time.time()
+        with self.backend.transaction(self.provider) as st:
+            self._maybe_half_open(st, events)
+            state = st["state"]
+            if state == CircuitState.OPEN.value:
+                allowed = False
+            elif state == CircuitState.CLOSED.value:
+                allowed = True
+            else:
+                lease_expired = (
+                    st["probe_in_flight"]
+                    and now - st["probe_started_at"] >= self.probe_lease_timeout
+                )
+                if lease_expired:
+                    st["probe_in_flight"] = False
+                allowed = not st["probe_in_flight"]
+                if allowed:
+                    st["probe_in_flight"] = True
+                    st["probe_started_at"] = now
+        self._emit(events)
+        return allowed
 
-    def record_success(self):
+    def release_probe(self) -> None:
+        """Release a HALF_OPEN probe when an outcome is neutral (e.g. context limit)."""
+        with self.backend.transaction(self.provider) as st:
+            if st["state"] == CircuitState.HALF_OPEN.value:
+                st["probe_in_flight"] = False
+                st["probe_started_at"] = 0.0
+
+    def record_success(self) -> None:
         events: list = []
         with self.backend.transaction(self.provider) as st:
             self._maybe_half_open(st, events)
             if st["state"] == CircuitState.HALF_OPEN.value:
+                st["probe_in_flight"] = False
+                st["probe_started_at"] = 0.0
                 st["successes"] += 1
                 if st["successes"] >= self.success_threshold:
                     self._set(st, CircuitState.CLOSED, events)
             elif st["state"] == CircuitState.CLOSED.value:
-                st["successes"] = 0
+                # A successful request breaks a consecutive-failure streak.
+                st["failures"] = []
         self._emit(events)
 
-    def record_failure(self):
+    def record_failure(self) -> None:
         events: list = []
         with self.backend.transaction(self.provider) as st:
             self._maybe_half_open(st, events)
             now = time.time()
-            st["failures"] = [t for t in st["failures"] if now - t < self.failure_window] + [now]
+            st["failures"] = [
+                t for t in st["failures"] if now - t < self.failure_window
+            ] + [now]
             if st["state"] == CircuitState.HALF_OPEN.value:
                 self._set(st, CircuitState.OPEN, events)
-            elif st["state"] == CircuitState.CLOSED.value and len(st["failures"]) >= self.fail_max:
+            elif (
+                st["state"] == CircuitState.CLOSED.value
+                and len(st["failures"]) >= self.fail_max
+            ):
                 self._set(st, CircuitState.OPEN, events)
         self._emit(events)
 
 
 class FallbackChain:
-    def __init__(self, models: list[ModelConfig], breakers: dict[str, CircuitBreaker]):
-        self.models = models
-        self.breakers = breakers
+    def __init__(
+        self,
+        models: list[ModelConfig],
+        breakers: dict[str, CircuitBreaker],
+        overall_timeout: float | None = 120.0,
+    ) -> None:
+        if not models:
+            raise ValueError("La cadena necesita al menos un modelo")
+        if overall_timeout is not None and overall_timeout <= 0:
+            raise ValueError("overall_timeout debe ser mayor que cero o None")
+        self.models = list(models)
+        self.breakers = dict(breakers)
+        self.overall_timeout = overall_timeout
 
     def call(self, messages: list[dict], **kwargs) -> dict[str, Any]:
         if not messages:
             raise ValueError("messages no puede estar vacío")
+        if not isinstance(messages, list):
+            raise TypeError("messages debe ser una lista")
+        original_messages = copy.deepcopy(messages)
+        deadline = (
+            time.monotonic() + self.overall_timeout
+            if self.overall_timeout is not None else None
+        )
         last_error: Exception | None = None
+        total_attempts = 0
 
         for model in self.models:
             breaker = self.breakers.get(model.provider)
@@ -191,15 +321,25 @@ class FallbackChain:
                 logger.info("Skipping %s (circuit %s open)", model.name, model.provider)
                 continue
 
-            tries = 0             # llamadas totales a este modelo
-            failed_transient = 0  # fallos transitorios que consumen reintentos
-            truncated = False     # el truncado de contexto solo se reintenta una vez
+            failed_transient = 0
+            truncated = False
+            working_messages = copy.deepcopy(original_messages)
 
             while True:
-                tries += 1
+                if deadline is not None and time.monotonic() >= deadline:
+                    last_error = TimeoutError("Se agotó el presupuesto temporal de FallbackChain")
+                    break
+
+                total_attempts += 1
                 t0 = time.monotonic()
                 try:
-                    result = model.call_fn(messages, **{"timeout": model.timeout, **kwargs})
+                    call_kwargs = dict(kwargs)
+                    call_kwargs["timeout"] = model.timeout
+                    result = model.call_fn(working_messages, **call_kwargs)
+                    if not isinstance(result, str):
+                        raise TypeError(
+                            f"El modelo {model.name} devolvió {type(result).__name__}; se esperaba str"
+                        )
                     LLM_CALL_DURATION.labels(model=model.name, status="ok").observe(
                         time.monotonic() - t0
                     )
@@ -209,22 +349,25 @@ class FallbackChain:
                         "content": result,
                         "model": model.name,
                         "is_fallback": model.name != self.models[0].name,
-                        "attempts": tries,
+                        "attempts": total_attempts,
                     }
                 except Exception as e:
                     err_type = self._classify(e)
-                    LLM_CALL_DURATION.labels(model=model.name, status=err_type.value).observe(
-                        time.monotonic() - t0
-                    )
+                    LLM_CALL_DURATION.labels(
+                        model=model.name, status=err_type.value
+                    ).observe(time.monotonic() - t0)
                     last_error = e
 
                     if err_type == ErrorType.DEGRADED:
-                        # Contexto excedido: no es un fallo del proveedor, no abre el circuito.
+                        if breaker:
+                            breaker.release_probe()
                         if truncated:
                             break
-                        messages = self._truncate(messages)
+                        working_messages = self._truncate(working_messages)
                         truncated = True
-                        RETRY_TOTAL.labels(model=model.name, error_type=err_type.value).inc()
+                        RETRY_TOTAL.labels(
+                            model=model.name, error_type=err_type.value
+                        ).inc()
                         continue
 
                     if breaker:
@@ -235,17 +378,28 @@ class FallbackChain:
                     failed_transient += 1
                     if failed_transient > model.max_retries:
                         break
-                    RETRY_TOTAL.labels(model=model.name, error_type=err_type.value).inc()
-                    time.sleep(model.base_delay * (2 ** (failed_transient - 1)) + random.uniform(0, 0.5))
+                    RETRY_TOTAL.labels(
+                        model=model.name, error_type=err_type.value
+                    ).inc()
+                    delay = model.base_delay * (2 ** (failed_transient - 1))
+                    delay += random.uniform(0, min(0.5, max(0.0, delay * 0.1)))
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            break
+                        delay = min(delay, remaining)
+                    if delay:
+                        time.sleep(delay)
 
         raise RuntimeError(
-            f"All {len(self.models)} models failed. Last: {last_error}"
+            f"All {len(self.models)} models failed after {total_attempts} attempts. "
+            f"Last: {last_error}"
         ) from last_error
 
     @staticmethod
     def _classify(e: Exception) -> ErrorType:
         if isinstance(e, (KeyError, ValueError)):
-            return ErrorType.PERMANENT  # p. ej. falta OPENAI_API_KEY: reintentar no sirve
+            return ErrorType.PERMANENT
         status = getattr(e, "status_code", None) or getattr(e, "status", None)
         msg = str(e).lower()
         if status in (401, 402, 403):
@@ -264,6 +418,7 @@ class FallbackChain:
     def _truncate(messages: list[dict]) -> list[dict]:
         if len(messages) <= 2:
             return messages
-        rest = messages[1:]
-        keep = max(1, int(len(rest) * 0.3))
-        return [messages[0]] + rest[-keep:]
+        system = [m for m in messages if m.get("role") == "system"]
+        non_system = [m for m in messages if m.get("role") != "system"]
+        keep = max(1, int(len(non_system) * 0.3))
+        return system + non_system[-keep:]
