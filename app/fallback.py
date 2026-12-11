@@ -93,14 +93,18 @@ class SQLiteBackend:
             raise ValueError("timeout SQLite debe ser mayor que cero")
         self.path = str(path)
         self.timeout = timeout
-        if self.path != ":memory:":
-            Path(self.path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
-        with self._connect() as conn:
+        if self.path == ":memory:":
+            raise ValueError("SQLiteBackend necesita un fichero; usa MemoryBackend para memoria")
+        Path(self.path).expanduser().resolve().parent.mkdir(parents=True, exist_ok=True)
+        conn = self._connect()
+        try:
             conn.execute("PRAGMA journal_mode=WAL")
             conn.execute(
                 "CREATE TABLE IF NOT EXISTS circuit "
                 "(provider TEXT PRIMARY KEY, data TEXT NOT NULL)"
             )
+        finally:
+            conn.close()
 
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(
@@ -303,10 +307,12 @@ class FallbackChain:
         self.overall_timeout = overall_timeout
 
     def call(self, messages: list[dict], **kwargs) -> dict[str, Any]:
-        if not messages:
-            raise ValueError("messages no puede estar vacío")
         if not isinstance(messages, list):
             raise TypeError("messages debe ser una lista")
+        if not messages:
+            raise ValueError("messages no puede estar vacío")
+        if any(not isinstance(message, dict) for message in messages):
+            raise TypeError("cada elemento de messages debe ser un diccionario")
         original_messages = copy.deepcopy(messages)
         deadline = (
             time.monotonic() + self.overall_timeout
