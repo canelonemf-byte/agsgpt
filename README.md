@@ -47,7 +47,7 @@ Variable obligatoria para avisos: `AGSGPT_ALERT_EMAIL` (Alertmanager y health-ch
 
 ## Endurecimiento de resiliencia (2026-12-11)
 
-La rama `fix/resilience-hardening-2026-12-11` incorpora reserva atómica de sondas HALF_OPEN, leases recuperables, aislamiento del contexto entre proveedores, validación de configuración/respuestas, presupuesto temporal de cadena y persistencia SQLite en volumen Docker. Incluye pruebas de regresión y CI en Python 3.11/3.12.
+La rama `fix/resilience-hardening-2026-12-11` incorpora reserva atómica de sondas HALF_OPEN, leases recuperables, aislamiento del contexto entre proveedores, validación de configuración/respuestas, presupuesto temporal de cadena y persistencia SQLite en volumen Docker. Incluye pruebas de regresión y CI ampliada en Python 3.11/3.12.
 
 Detalle técnico y límites de verificación: [docs/RESILIENCE_HARDENING.md](docs/RESILIENCE_HARDENING.md). Los trabajos de CI y la prueba Docker deben terminar correctamente antes de considerar el cambio apto para producción.
 
