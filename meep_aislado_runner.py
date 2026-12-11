@@ -40,7 +40,9 @@ def auditar_aislamiento_meep(directorio: str | Path) -> dict[str, Any]:
             if ln.startswith("import meep") or ln.startswith("from meep"):
                 infracciones_import.append(arch.name)
                 break
-        primera = lineas[0] if lineas else ""
+        # La cabecera SPDX puede ir tras el shebang (#!/usr/bin/env python3).
+        cabecera = [ln for ln in lineas[:2] if not ln.startswith("#!")]
+        primera = cabecera[0] if cabecera else ""
         if "SPDX-License-Identifier: MIT" not in primera:
             sin_cabecera_mit.append(arch.name)
 
