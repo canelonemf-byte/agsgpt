@@ -19,7 +19,7 @@ Este documento recopila las atribuciones, licencias, autores, DOIs y condiciones
 
 ---
 
-## 2. Datos, APIs y Artículos bajo Atribución (`CC BY 4.0`) y Acceso Abierto
+## 2. Datos, APIs y Artículos bajo Atribución (`CC BY 4.0`), Acceso Abierto y referencias con licencia propia
 *(Uso libre y comercial permitido manteniendo la atribución explícita).*
 
 | Recurso | Autores / Organización | Licencia | Enlace / Cita obligatoria |
@@ -28,8 +28,8 @@ Este documento recopila las atribuciones, licencias, autores, DOIs y condiciones
 | **Materials Project** | Lawrence Berkeley National Laboratory (LBNL) | **CC BY 4.0** | https://next-gen.materialsproject.org/ |
 | **UniProtKB REST API** | UniProt Consortium (EMBL-EBI, SIB, PIR) | **CC BY 4.0** | https://www.uniprot.org/api-documentation/uniprotkb |
 | **Optimal-order Trotter-Suzuki decomposition for quantum simulation on noisy quantum computers** | A. A. Avtandilyan & W. V. Pogosov (MIPT / VNIIA / RAS) | **CC BY 4.0** | https://arxiv.org/abs/2405.01131 (arXiv:2405.01131v3, 2024) |
-| **AFLOW — Automatic FLOW for Materials Discovery** | Center for Extreme Materials, Duke University | **Acceso Abierto** | https://www.aflowlib.org/ |
-| **The Einstein Toolkit** | Comunidad Einstein Toolkit (NSF) | **Código Abierto Comunitario** | https://einsteintoolkit.org/ |
+| **AFLOW — Automatic FLOW for Materials Discovery** | AFLOW consortium / Center for Extreme Materials, Duke University | **Software `aflow`: GPL-3.0-only** (verificado 2026-12-11); *AFLOW Prototype Encyclopedia*: **Apache-2.0**; licencia de los **datos** de la base AFLOW: `PENDIENTE DE VERIFICACIÓN` | https://aflow.org/install-aflow/ · https://github.com/aflow-org/aflow (sección *License*) · https://www.aflowlib.org/ |
+| **The Einstein Toolkit** | Einstein Toolkit Consortium | **Sin licencia única: cada componente declara la suya** (política oficial: licencias de código abierto, preferentemente compatibles con GPL); flesh de **Cactus** y thorns estándar `Cactus*`: **LGPL** (verificado 2026-12-11); resto de thorns: según su README | https://einsteintoolkit.org/software-license.html · https://www.cactuscode.org/download/ |
 
 ---
 
@@ -72,6 +72,9 @@ Este documento recopila las atribuciones, licencias, autores, DOIs y condiciones
 1. **MEEP (`NanoComp/meep`) — `GNU GPL-2.0`:**
    * Cita académica solicitada por los autores: A. Oskooi, D. Roundy, M. Ibanescu, P. Bermel, J. D. Joannopoulos, and S. G. Johnson, *Computer Physics Communications* **181**, 687–702 (2010), DOI: `10.1016/j.cpc.2009.11.008` — https://github.com/NanoComp/meep.
    * **Regla de aislamiento:** Para evitar la contaminación copyleft sobre los módulos **MIT / Apache 2.0** del proyecto, ningún archivo Python del núcleo importa `meep` directamente. Toda ejecución FDTD se realiza mediante un subproceso o contenedor externo independiente (`meep_aislado_runner.py`) que intercambia únicamente especificaciones y resultados en formato JSON/HDF5.
-2. **Componentes excluidos del núcleo MIT:**
+2. **AFLOW (`aflow-org/aflow`) — `GPL-3.0-only` y Einstein Toolkit (componentes `LGPL` / `GPL`):**
+   * Hoy ningún archivo del repositorio importa, enlaza ni redistribuye código de AFLOW ni del Einstein Toolkit; solo se citan como referencias externas (verificado con búsqueda en el código el 2026-12-11).
+   * **Regla de aislamiento:** si en el futuro se usan, se ejecutarán como procesos externos independientes (igual que MEEP), intercambiando solo JSON/HDF5, y se conservará la licencia y la cita de cada componente.
+3. **Componentes excluidos del núcleo MIT:**
    * **AGPL-3.0 / GPL-3.0:** Unsloth Studio UI (`AGPL-3.0`), WeClone (`AGPL-3.0`), Stable-Diffusion WebUI de terceros (`GPL-3.0`).
    * **Fair-Code / Propietarios / Obsoletos:** `n8n` (*Sustainable Use License*, no OSI), módulos comerciales `ee` de Sim/Mastra, Unreal Engine 5/6 (propietario), `AutoGen` (archivado) y `torchtune` (sin mantenimiento).
