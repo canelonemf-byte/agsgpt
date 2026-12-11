@@ -1,5 +1,5 @@
 cff-version: 1.2.0
-message: "Si utilizas este software o su documentación en investigación o desarrollo, por favor cítalo usando estos metadatos."
+message: "Si utilizas este software o su documentación en investigación o desarrollo, por favor cítalo usando estos metadatos. Elaborado por Lázaro López Paz, El Prat de Llobregat, Barcelona, España, con asistencia de inteligencia artificial. Sin afiliaciones institucionales."
 title: "Plataforma Multiescala de Convergencia Computacional y Orquestación AGsGPT (Opción D)"
 type: software
 authors:
@@ -22,8 +22,10 @@ keywords:
   - "fastapi"
   - "lora"
 abstract: >-
-  Plataforma científica multidisciplinar bajo pila 100 % abierta (MIT / Apache 2.0 / BSD / CC0 / CC BY 4.0)
-  que integra simulación cuántica (Suzuki-Trotter), auditoría de condiciones de energía (WEC/NEC),
+  Plataforma científica multidisciplinar de código abierto (código propio MIT, documentación CC BY 4.0;
+  dependencias permisivas MIT / Apache 2.0 / BSD y datos CC0 / CC BY 4.0). MEEP (GNU GPL-2.0) no se
+  importa ni se distribuye: se ejecuta aislado como proceso aparte (meep_aislado_runner.py), ver
+  THIRD_PARTY_NOTICES.md. La plataforma integra simulación cuántica (Suzuki-Trotter), auditoría de condiciones de energía (WEC/NEC),
   cristalografía abierta (COD/OQMD), biología computacional (BioModels/UniProt/Van der Pol),
   química cuántica (PySCF/RDKit) y orquestación resiliente FastAPI (patrón agsgpt Opción D),
   con asistencia de inteligencia artificial.

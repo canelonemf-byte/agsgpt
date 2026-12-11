@@ -1,0 +1,32 @@
+# CI de agsgpt · Opción D — Lázaro López Paz, El Prat de Llobregat, Barcelona, España, con asistencia de IA (MIT)
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Instalar dependencias
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+      - name: Compilar todo el código Python
+        run: python -m compileall -q app scripts tests gunicorn_conf.py meep_aislado_runner.py
+      - name: Pytest
+        run: python -m pytest -q
+      - name: Auditoría de aislamiento MEEP (GPL-2.0) y cabeceras SPDX
+        run: python meep_aislado_runner.py
