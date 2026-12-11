@@ -100,8 +100,11 @@ def test_each_model_receives_its_own_unmodified_message_copy():
     result = chain.call(original)
 
     assert result["model"] == "second"
-    assert len(seen[0]) < len(original)
-    assert seen[1] == original
+    # The first call sees the original context; its retry sees a truncated copy.
+    # The next provider must receive the untouched original context.
+    assert seen[0] == original
+    assert len(seen[1]) < len(original)
+    assert seen[2] == original
     assert len(original) == 11
 
 
